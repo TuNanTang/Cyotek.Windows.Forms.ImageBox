@@ -2100,7 +2100,22 @@ namespace DotS
     private Font CreateDefaultRulerFont()
     {
       Font baseFont = this.Font ?? Control.DefaultFont;
-      return new Font(baseFont.FontFamily, 7.5F, FontStyle.Regular, GraphicsUnit.Point);
+      FontFamily family = baseFont.FontFamily;
+      FontStyle style = FontStyle.Regular;
+
+      if (!family.IsStyleAvailable(style))
+      {
+        if (family.IsStyleAvailable(baseFont.Style))
+        {
+          style = baseFont.Style;
+        }
+        else
+        {
+          family = Control.DefaultFont.FontFamily;
+        }
+      }
+
+      return new Font(family, 7.5F, style, GraphicsUnit.Point);
     }
 
     private ContextMenuStrip GetOrCreateRulerUnitMenu()

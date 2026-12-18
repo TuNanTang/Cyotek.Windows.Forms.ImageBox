@@ -414,7 +414,7 @@ namespace DotS
         {
           _lastDragLocation = e.Location;
           bool handled = _owner != null && _owner.HandleRulerDragStarting(this, e.Location);
-          if (handled)
+          if (handled && !this.IsDisposed && _isPressing && this.Capture)
           {
             _isDragging = true;
             this.RegisterEscapeFilter();
@@ -658,6 +658,11 @@ namespace DotS
       {
         double majorUnit = majorIndex * layout.MajorStep;
         double majorPos = _originInRuler + (majorUnit * _screenPixelsPerUnit);
+        if (!RulerCalculator.IsFinite(majorPos) || majorPos < int.MinValue || majorPos > int.MaxValue)
+        {
+          continue;
+        }
+
         int majorPx = (int)Math.Round(majorPos, MidpointRounding.AwayFromZero);
 
         if (isHorizontal)
