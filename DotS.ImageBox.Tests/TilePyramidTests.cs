@@ -467,7 +467,7 @@ namespace DotS.Tests
           try
           {
             byte[] scratch = new byte[(int)layout.TileByteSize];
-            while (!store.IsBuildCompleted || verifiedReads < 4)
+            while (!store.IsBuildFailed && (!store.IsBuildCompleted || verifiedReads < 4))
             {
               for (int ty = 0; ty < 2; ty++)
               {

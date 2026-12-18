@@ -153,8 +153,17 @@ namespace DotS
           65536,
           FileOptions.RandomAccess | FileOptions.DeleteOnClose);
 
-        // Pre-size file so fixed-offset writes succeed or fail fast on insufficient disk space.
-        _fileStream.SetLength(layout.TotalBytes);
+        try
+        {
+          // Pre-size file so fixed-offset writes succeed or fail fast on insufficient disk space.
+          _fileStream.SetLength(layout.TotalBytes);
+        }
+        catch
+        {
+          _fileStream.Dispose();
+          _fileStream = null;
+          throw;
+        }
       }
     }
 

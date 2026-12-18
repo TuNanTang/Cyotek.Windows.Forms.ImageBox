@@ -31,7 +31,10 @@ namespace DotS.Tests
       thread.SetApartmentState(ApartmentState.STA);
       thread.IsBackground = true;
       thread.Start();
-      thread.Join();
+      if (!thread.Join(30000))
+      {
+        throw new TimeoutException("STA test thread did not complete within 30000 ms.");
+      }
 
       if (captured != null)
       {
@@ -42,6 +45,8 @@ namespace DotS.Tests
     private sealed class FakeDecoder : ITiledImageDecoder
     {
       private readonly TiledImageMetadata _metadata;
+
+      public int DisposeCount { get; private set; }
 
       public FakeDecoder(int width, int height, float dpiX = 300F, float dpiY = 300F)
       {
@@ -73,6 +78,7 @@ namespace DotS.Tests
 
       public void Dispose()
       {
+        this.DisposeCount++;
       }
     }
 
@@ -86,6 +92,8 @@ namespace DotS.Tests
 
       private readonly float _dpiY;
 
+      public ITiledImageDecoder LastCreatedDecoder { get; private set; }
+
       public FakeDecoderFactory(int width, int height, float dpiX = 300F, float dpiY = 300F)
       {
         _width = width;
@@ -96,7 +104,9 @@ namespace DotS.Tests
 
       public bool TryOpen(string fileName, out ITiledImageDecoder decoder)
       {
-        decoder = new FakeDecoder(_width, _height, _dpiX, _dpiY);
+        FakeDecoder created = new FakeDecoder(_width, _height, _dpiX, _dpiY);
+        this.LastCreatedDecoder = created;
+        decoder = created;
         return true;
       }
     }
@@ -173,12 +183,14 @@ namespace DotS.Tests
     {
       RunOnStaThread(() =>
       {
-        string smallPng = CreateTempPng(100, 80);
-        string corruptFile = Path.Combine(Path.GetTempPath(), "dots_corrupt_" + Guid.NewGuid().ToString("N") + ".bin");
-        File.WriteAllBytes(corruptFile, new byte[] { 1, 2, 3, 4, 5, 6 });
+        string smallPng = null;
+        string corruptFile = null;
 
         try
         {
+          smallPng = CreateTempPng(100, 80);
+          corruptFile = Path.Combine(Path.GetTempPath(), "dots_corrupt_" + Guid.NewGuid().ToString("N") + ".bin");
+          File.WriteAllBytes(corruptFile, new byte[] { 1, 2, 3, 4, 5, 6 });
           using (Form form = new Form())
           using (DotsImageBox box = new DotsImageBox())
           using (TiledImageController controller = new TiledImageController(box))
@@ -235,12 +247,14 @@ namespace DotS.Tests
     {
       RunOnStaThread(() =>
       {
-        string mediumPng = CreateTempPng(2500, 1800);
-        string dummyPath = Path.Combine(Path.GetTempPath(), "dots_fake_" + Guid.NewGuid().ToString("N") + ".fake");
-        File.WriteAllBytes(dummyPath, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+        string mediumPng = null;
+        string dummyPath = null;
 
         try
         {
+          mediumPng = CreateTempPng(2500, 1800);
+          dummyPath = Path.Combine(Path.GetTempPath(), "dots_fake_" + Guid.NewGuid().ToString("N") + ".fake");
+          File.WriteAllBytes(dummyPath, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
           using (Form form = new Form())
           using (DotsImageBox box = new DotsImageBox())
           using (TiledImageController controller = new TiledImageController(box))
@@ -437,6 +451,127 @@ namespace DotS.Tests
             controller.LoadTiled(new FakeDecoder(1024, 1024), new FakeDecoderFactory(1024, 1024), "switch_3");
             PumpUntil(() => controller.IsBuildCompleted, 3000);
           }
+        }
+      });
+    }
+
+    [Fact]
+    public void LoadFile_BranchB_DisposesProbeDecoderWhenReadAllBytesThrowsIOException()
+    {
+      RunOnStaThread(() =>
+      {
+        string tempFile = CreateTempPng(64, 64);
+        try
+        {
+          using (Form form = new Form())
+          using (DotsImageBox box = new DotsImageBox())
+          using (TiledImageController controller = new TiledImageController(box))
+          {
+            box.Size = new Size(400, 300);
+            form.Controls.Add(box);
+            form.CreateControl();
+
+            FakeDecoderFactory factory = new FakeDecoderFactory(64, 64);
+            // 独占锁定文件，使 Branch B 中的 File.ReadAllBytes 抛出 IOException。
+            using (FileStream lockStream = new FileStream(tempFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+              Assert.Throws<IOException>(() => controller.LoadFile(tempFile, factory));
+            }
+
+            FakeDecoder probeDecoder = factory.LastCreatedDecoder as FakeDecoder;
+            Assert.NotNull(probeDecoder);
+            Assert.Equal(1, probeDecoder.DisposeCount);
+          }
+        }
+        finally
+        {
+          if (File.Exists(tempFile))
+          {
+            File.Delete(tempFile);
+          }
+        }
+      });
+    }
+
+    [Fact]
+    public void Controller_LoadTiledWithoutHandle_UpdatesBuildStateFields()
+    {
+      RunOnStaThread(() =>
+      {
+        using (DotsImageBox box = new DotsImageBox())
+        using (TiledImageController controller = new TiledImageController(box))
+        {
+          box.Size = new Size(400, 300);
+          Assert.False(box.IsHandleCreated);
+
+          controller.LoadTiled(new FakeDecoder(600, 700), new FakeDecoderFactory(600, 700), "no_handle_test");
+          PumpUntil(() => controller.IsBuildCompleted);
+
+          Assert.False(box.IsHandleCreated);
+          Assert.True(controller.IsBuildCompleted);
+          Assert.Equal(1.0, controller.BuildProgress);
+          Assert.Null(controller.BuildError);
+        }
+      });
+    }
+
+    [Fact]
+    public void Controller_BuildCompletesBeforeHandleCreated_ReplaysEventsOnHandleCreated()
+    {
+      RunOnStaThread(() =>
+      {
+        int uiThreadId = Thread.CurrentThread.ManagedThreadId;
+        using (Form form = new Form())
+        using (DotsImageBox box = new DotsImageBox())
+        using (TiledImageController controller = new TiledImageController(box))
+        {
+          box.Size = new Size(400, 300);
+          form.Controls.Add(box);
+          Assert.False(box.IsHandleCreated);
+
+          int progressCompletedCount = 0;
+          int progressEventThreadId = -1;
+          double lastProgress = 0.0;
+          int stateChangedCountAfterBuild = 0;
+          int stateEventThreadId = -1;
+
+          controller.BuildProgressChanged += delegate(object sender, TiledImageProgressEventArgs e)
+          {
+            progressEventThreadId = Thread.CurrentThread.ManagedThreadId;
+            lastProgress = e.Progress;
+            if (e.IsCompleted)
+            {
+              progressCompletedCount++;
+            }
+          };
+
+          controller.LoadTiled(new FakeDecoder(600, 700), new FakeDecoderFactory(600, 700), "deferred_handle_test");
+          PumpUntil(() => controller.IsBuildCompleted);
+
+          // 句柄创建前：状态字段应已同步，且不应在后台线程提前触发 UI 事件。
+          Assert.False(box.IsHandleCreated);
+          Assert.True(controller.IsBuildCompleted);
+          Assert.Equal(1.0, controller.BuildProgress);
+          Assert.Null(controller.BuildError);
+          Assert.Equal(0, progressCompletedCount);
+
+          controller.StateChanged += delegate
+          {
+            stateEventThreadId = Thread.CurrentThread.ManagedThreadId;
+            stateChangedCountAfterBuild++;
+          };
+
+          // 触发控件句柄创建，应于 UI 线程补发 BuildProgressChanged 与 StateChanged。
+          IntPtr handle = box.Handle;
+          GC.KeepAlive(handle);
+          PumpUntil(() => progressCompletedCount > 0 && stateChangedCountAfterBuild > 0);
+
+          Assert.True(box.IsHandleCreated);
+          Assert.Equal(1, progressCompletedCount);
+          Assert.Equal(1.0, lastProgress);
+          Assert.Equal(uiThreadId, progressEventThreadId);
+          Assert.Equal(1, stateChangedCountAfterBuild);
+          Assert.Equal(uiThreadId, stateEventThreadId);
         }
       });
     }

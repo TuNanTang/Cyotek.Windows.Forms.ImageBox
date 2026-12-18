@@ -493,10 +493,16 @@ namespace DotS
       return true;
     }
 
+    /// <summary>
+    /// 尝试以共享读取模式打开文件句柄并创建 WIC 解码器。
+    /// </summary>
+    /// <param name="fileName">要打开的图像文件路径。</param>
+    /// <returns>成功创建解码器并接管流与句柄所有权时返回 <see langword="true" />；否则返回 <see langword="false" />。</returns>
     private bool TryCreateDecoderShared(string fileName)
     {
       FileStream fs = null;
       bool refAdded = false;
+      bool ownershipTransferred = false;
       try
       {
         fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -505,63 +511,53 @@ namespace DotS
         _factory.CreateDecoderFromFileHandle(handle, IntPtr.Zero, WicDecodeMetadataCacheOnDemand, out _decoder);
         if (_decoder == null)
         {
-          if (refAdded)
-          {
-            fs.SafeFileHandle.DangerousRelease();
-          }
-
-          fs.Dispose();
           return false;
         }
 
         _fileStream = fs;
         _fileHandleRefAdded = refAdded;
+        ownershipTransferred = true;
         return true;
       }
       catch (COMException)
       {
-        ReleaseCom(ref _decoder);
-        if (fs != null)
-        {
-          if (refAdded)
-          {
-            fs.SafeFileHandle.DangerousRelease();
-          }
-
-          fs.Dispose();
-        }
-
+        return false;
+      }
+      catch (ArgumentException)
+      {
+        // CreateDecoderFromFileHandle 未使用 [PreserveSig]，E_INVALIDARG 等 HRESULT 会被 CLR 映射为 ArgumentException
         return false;
       }
       catch (IOException)
       {
-        ReleaseCom(ref _decoder);
-        if (fs != null)
-        {
-          if (refAdded)
-          {
-            fs.SafeFileHandle.DangerousRelease();
-          }
-
-          fs.Dispose();
-        }
-
         return false;
       }
       catch (UnauthorizedAccessException)
       {
-        ReleaseCom(ref _decoder);
-        if (fs != null)
-        {
-          if (refAdded)
-          {
-            fs.SafeFileHandle.DangerousRelease();
-          }
-
-          fs.Dispose();
-        }
-
         return false;
+      }
+      finally
+      {
+        // 未成功将流与句柄引用所有权移交给实例字段时，统一释放资源，防止非预期异常（如 OutOfMemoryException）导致泄漏
+        if (!ownershipTransferred)
+        {
+          ReleaseCom(ref _decoder);
+          if (fs != null)
+          {
+            if (refAdded)
+            {
+              try
+              {
+                fs.SafeFileHandle.DangerousRelease();
+              }
+              catch (ObjectDisposedException)
+              {
+              }
+            }
+
+            fs.Dispose();
+          }
+        }
       }
     }
 

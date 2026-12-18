@@ -91,6 +91,9 @@ namespace DotS
 
     private Exception _pendingError;
 
+    // 控件句柄尚未创建期间挂起的 UI 通知标记（由 _queueLock 保护）。
+    private bool _pendingHandleCreatedNotification;
+
     // UI-thread cached anti-thrashing eligible set S.
     private bool _hasEligibleSet;
 
@@ -136,6 +139,7 @@ namespace DotS
 
       _innerImageBox.VirtualDraw += this.InnerImageBox_VirtualDraw;
       _innerImageBox.VirtualModeChanged += this.InnerImageBox_VirtualModeChanged;
+      _imageBox.HandleCreated += this.ImageBox_HandleCreated;
 
       _readerThread = new Thread(this.TileReaderWorkerLoop);
       _readerThread.Name = "DotS.TileReader";
@@ -198,7 +202,13 @@ namespace DotS
     /// </summary>
     public double BuildProgress
     {
-      get { return _buildProgress; }
+      get
+      {
+        lock (_queueLock)
+        {
+          return _buildProgress;
+        }
+      }
     }
 
     /// <summary>
@@ -206,7 +216,13 @@ namespace DotS
     /// </summary>
     public bool IsBuildCompleted
     {
-      get { return _isBuildCompleted; }
+      get
+      {
+        lock (_queueLock)
+        {
+          return _isBuildCompleted;
+        }
+      }
     }
 
     /// <summary>
@@ -214,7 +230,13 @@ namespace DotS
     /// </summary>
     public Exception BuildError
     {
-      get { return _buildError; }
+      get
+      {
+        lock (_queueLock)
+        {
+          return _buildError;
+        }
+      }
     }
 
     /// <summary>
@@ -300,110 +322,119 @@ namespace DotS
 
       if (openedWithDecoder)
       {
-        TiledImageMetadata meta = probeDecoder.Metadata;
-        long pixels = (long)meta.ImageSize.Width * meta.ImageSize.Height;
-        int maxDim = Math.Max(meta.ImageSize.Width, meta.ImageSize.Height);
-        bool shouldTile = pixels > options.TiledPixelThreshold
-          || maxDim > options.TiledDimensionThreshold
-          || fileInfo.Length > options.InMemoryFileThresholdBytes;
-
-        if (shouldTile)
-        {
-          return this.LoadTiledCore(probeDecoder, decoderFactory, fileName, options, true);
-        }
-
-        // Branch B: below all thresholds; try direct GDI+ first to preserve animated GIFs and zero overhead.
-        Stream newStream = null;
-        Image newImage = null;
-        Exception gdiException = null;
-
         try
         {
-          newStream = new MemoryStream(File.ReadAllBytes(fileName));
-          newImage = Image.FromStream(newStream, false, false);
-        }
-        catch (ArgumentException ex)
-        {
-          gdiException = ex;
-        }
-        catch (OutOfMemoryException ex)
-        {
-          gdiException = ex;
-        }
-        catch (ExternalException ex)
-        {
-          gdiException = ex;
-        }
+          TiledImageMetadata meta = probeDecoder.Metadata;
+          long pixels = (long)meta.ImageSize.Width * meta.ImageSize.Height;
+          int maxDim = Math.Max(meta.ImageSize.Width, meta.ImageSize.Height);
+          bool shouldTile = pixels > options.TiledPixelThreshold
+            || maxDim > options.TiledDimensionThreshold
+            || fileInfo.Length > options.InMemoryFileThresholdBytes;
 
-        if (gdiException == null && newImage != null)
-        {
-          probeDecoder.Dispose();
+          if (shouldTile)
+          {
+            // 所有权移交至 LoadTiledCore，置空以避免外层 finally 重复释放。
+            ITiledImageDecoder tiledDecoder = probeDecoder;
+            probeDecoder = null;
+            return this.LoadTiledCore(tiledDecoder, decoderFactory, fileName, options, true);
+          }
+
+          // Branch B: below all thresholds; try direct GDI+ first to preserve animated GIFs and zero overhead.
+          Stream newStream = null;
+          Image newImage = null;
+          Exception gdiException = null;
+
           try
           {
-            this.CommitDirectSession(newImage, newStream, meta, options);
+            newStream = new MemoryStream(File.ReadAllBytes(fileName));
+            newImage = Image.FromStream(newStream, false, false);
+          }
+          catch (ArgumentException ex)
+          {
+            gdiException = ex;
+          }
+          catch (OutOfMemoryException ex)
+          {
+            gdiException = ex;
+          }
+          catch (ExternalException ex)
+          {
+            gdiException = ex;
+          }
+
+          if (gdiException == null && newImage != null)
+          {
+            probeDecoder.Dispose();
+            probeDecoder = null;
+            try
+            {
+              this.CommitDirectSession(newImage, newStream, meta, options);
+            }
+            catch
+            {
+              newImage.Dispose();
+              newStream.Dispose();
+              throw;
+            }
+
+            return new TiledImageLoadResult(
+              TiledImageLoadMode.Direct,
+              newImage.Size,
+              meta.DpiX,
+              meta.DpiY,
+              Size.Empty,
+              0,
+              false,
+              false,
+              false,
+              fileName);
+          }
+
+          if (newImage != null)
+          {
+            newImage.Dispose();
+          }
+
+          if (newStream != null)
+          {
+            newStream.Dispose();
+          }
+
+          // GDI+ rejected this format: decode full-size via the open decoder (no downsampling, no pyramid).
+          Bitmap fullBitmap = WicTiledImageDecoder.RenderPreview(probeDecoder, maxDim);
+          probeDecoder.Dispose();
+          probeDecoder = null;
+
+          try
+          {
+            this.CommitDirectSession(fullBitmap, null, meta, options);
           }
           catch
           {
-            newImage.Dispose();
-            newStream.Dispose();
+            fullBitmap.Dispose();
             throw;
           }
 
           return new TiledImageLoadResult(
             TiledImageLoadMode.Direct,
-            newImage.Size,
+            meta.ImageSize,
             meta.DpiX,
             meta.DpiY,
             Size.Empty,
             0,
-            false,
-            false,
+            true,
+            meta.UsedColorManagement,
             false,
             fileName);
         }
-
-        if (newImage != null)
-        {
-          newImage.Dispose();
-        }
-
-        if (newStream != null)
-        {
-          newStream.Dispose();
-        }
-
-        // GDI+ rejected this format: decode full-size via the open decoder (no downsampling, no pyramid).
-        Bitmap fullBitmap = null;
-        try
-        {
-          fullBitmap = WicTiledImageDecoder.RenderPreview(probeDecoder, maxDim);
-        }
         finally
         {
-          probeDecoder.Dispose();
+          // 确保在 Metadata 读取、File.ReadAllBytes 或 RenderPreview 等任意路径抛出未捕获异常时释放探测解码器。
+          if (probeDecoder != null)
+          {
+            probeDecoder.Dispose();
+          }
         }
-
-        try
-        {
-          this.CommitDirectSession(fullBitmap, null, meta, options);
-        }
-        catch
-        {
-          fullBitmap.Dispose();
-          throw;
-        }
-
-        return new TiledImageLoadResult(
-          TiledImageLoadMode.Direct,
-          meta.ImageSize,
-          meta.DpiX,
-          meta.DpiY,
-          Size.Empty,
-          0,
-          true,
-          meta.UsedColorManagement,
-          false,
-          fileName);
       }
 
       // Branch C: decoder factory cannot open this file; fallback directly to GDI+.
@@ -577,6 +608,11 @@ namespace DotS
         _innerImageBox.VirtualModeChanged -= this.InnerImageBox_VirtualModeChanged;
       }
 
+      if (!_imageBox.IsDisposed)
+      {
+        _imageBox.HandleCreated -= this.ImageBox_HandleCreated;
+      }
+
       this.ReleaseSessionCore(true);
 
       lock (_queueLock)
@@ -586,6 +622,7 @@ namespace DotS
         _inFlightTiles.Clear();
         _failedTiles.Clear();
         _progressDispatchPending = false;
+        _pendingHandleCreatedNotification = false;
         _hasPendingDirtyRows = false;
         Monitor.PulseAll(_queueLock);
       }
@@ -659,10 +696,14 @@ namespace DotS
         _inFlightTiles.Clear();
         _failedTiles.Clear();
         _progressDispatchPending = false;
+        _pendingHandleCreatedNotification = false;
         _hasPendingDirtyRows = false;
         _pendingError = null;
         _pendingIsCompleted = false;
         _pendingProgress = 0.0;
+        _buildProgress = 0.0;
+        _isBuildCompleted = false;
+        _buildError = null;
       }
 
       _hasEligibleSet = false;
@@ -686,9 +727,6 @@ namespace DotS
       _directImage = null;
       _directStream = null;
       _metadata = meta;
-      _buildProgress = 0.0;
-      _isBuildCompleted = false;
-      _buildError = null;
       _lastRenderedLevel = -1;
       _activeOptions = options;
 
@@ -774,10 +812,14 @@ namespace DotS
         _inFlightTiles.Clear();
         _failedTiles.Clear();
         _progressDispatchPending = false;
+        _pendingHandleCreatedNotification = false;
         _hasPendingDirtyRows = false;
         _pendingError = null;
         _pendingIsCompleted = false;
         _pendingProgress = 0.0;
+        _buildProgress = 1.0;
+        _isBuildCompleted = true;
+        _buildError = null;
       }
 
       _hasEligibleSet = false;
@@ -797,9 +839,6 @@ namespace DotS
       _directImage = newImage;
       _directStream = newStream;
       _metadata = meta;
-      _buildProgress = 1.0;
-      _isBuildCompleted = true;
-      _buildError = null;
       _lastRenderedLevel = -1;
       _activeOptions = options;
 
@@ -870,10 +909,14 @@ namespace DotS
         _inFlightTiles.Clear();
         _failedTiles.Clear();
         _progressDispatchPending = false;
+        _pendingHandleCreatedNotification = false;
         _hasPendingDirtyRows = false;
         _pendingError = null;
         _pendingIsCompleted = false;
         _pendingProgress = 0.0;
+        _buildProgress = 0.0;
+        _isBuildCompleted = false;
+        _buildError = null;
       }
 
       _hasEligibleSet = false;
@@ -893,9 +936,6 @@ namespace DotS
       _directImage = null;
       _directStream = null;
       _metadata = null;
-      _buildProgress = 0.0;
-      _isBuildCompleted = false;
-      _buildError = null;
       _lastRenderedLevel = -1;
 
       if (!disposing && !_imageBox.IsDisposed && !_innerImageBox.IsDisposed)
@@ -1534,8 +1574,22 @@ namespace DotS
 
         if (!_progressDispatchPending)
         {
+          if (_imageBox.IsDisposed)
+          {
+            return;
+          }
+
+          if (!_imageBox.IsHandleCreated)
+          {
+            // 控件句柄尚未创建时，先同步更新状态字段并标记待补发，待句柄创建后再于 UI 线程补发事件与重绘。
+            this.ApplyPendingBuildStateLocked(_pendingProgress, _pendingIsCompleted, _pendingError);
+            _pendingHandleCreatedNotification = true;
+            return;
+          }
+
           _progressDispatchPending = true;
           _progressDispatchGeneration = gen;
+          _pendingHandleCreatedNotification = false;
           shouldDispatch = true;
         }
       }
@@ -1545,79 +1599,11 @@ namespace DotS
         return;
       }
 
-      if (_imageBox.IsDisposed || !_imageBox.IsHandleCreated)
-      {
-        lock (_queueLock)
-        {
-          if (_progressDispatchGeneration == gen)
-          {
-            _progressDispatchPending = false;
-          }
-        }
-
-        return;
-      }
-
       try
       {
         _imageBox.BeginInvoke(new MethodInvoker(delegate
         {
-          bool hasDirty = false;
-          float dirtyTop = 0F;
-          float dirtyBottom = 0F;
-          double progress = 0.0;
-          bool isCompleted = false;
-          Exception error = null;
-          int imageWidth = 0;
-
-          lock (_queueLock)
-          {
-            if (_disposed || gen != _generation)
-            {
-              return;
-            }
-
-            hasDirty = _hasPendingDirtyRows;
-            dirtyTop = _pendingDirtyTop;
-            dirtyBottom = _pendingDirtyBottom;
-            _hasPendingDirtyRows = false;
-            progress = _pendingProgress;
-            isCompleted = _pendingIsCompleted;
-            error = _pendingError;
-            _progressDispatchPending = false;
-          }
-
-          if (_disposed || gen != _generation)
-          {
-            return;
-          }
-
-          _buildProgress = progress;
-          if (isCompleted)
-          {
-            _isBuildCompleted = true;
-          }
-
-          if (error != null)
-          {
-            _buildError = error;
-          }
-
-          if (_layout != null)
-          {
-            imageWidth = _layout.ImageWidth;
-          }
-
-          this.RaiseBuildProgressChanged(progress, isCompleted, error);
-          if (isCompleted || error != null)
-          {
-            this.RaiseStateChanged();
-          }
-
-          if (hasDirty && imageWidth > 0 && dirtyBottom > dirtyTop)
-          {
-            _imageBox.InvalidateImageRect(new RectangleF(0F, dirtyTop, imageWidth, dirtyBottom - dirtyTop));
-          }
+          this.CommitAndRaisePendingProgressOnUiThread(gen, false);
         }));
       }
       catch (ObjectDisposedException)
@@ -1638,7 +1624,126 @@ namespace DotS
           {
             _progressDispatchPending = false;
           }
+
+          // 若句柄在检查后、BeginInvoke 调用前被销毁或尚未就绪，则回退为同步状态并等待下次句柄创建补发。
+          if (!_disposed && gen == _generation && !_imageBox.IsDisposed && !_imageBox.IsHandleCreated)
+          {
+            this.ApplyPendingBuildStateLocked(_pendingProgress, _pendingIsCompleted, _pendingError);
+            _pendingHandleCreatedNotification = true;
+          }
         }
+      }
+    }
+
+    /// <summary>
+    /// 控件句柄创建完成后，补发在无句柄期间挂起的金字塔构建状态事件与脏区重绘。
+    /// </summary>
+    /// <param name="sender">事件源。</param>
+    /// <param name="e">事件参数。</param>
+    private void ImageBox_HandleCreated(object sender, EventArgs e)
+    {
+      if (_disposed || _imageBox.IsDisposed)
+      {
+        return;
+      }
+
+      int currentGen;
+      lock (_queueLock)
+      {
+        if (!_pendingHandleCreatedNotification)
+        {
+          return;
+        }
+
+        currentGen = _generation;
+      }
+
+      this.CommitAndRaisePendingProgressOnUiThread(currentGen, true);
+    }
+
+    /// <summary>
+    /// 在 UI 线程提交挂起的构建进度与状态，并触发进度/状态事件及脏区重绘。
+    /// </summary>
+    /// <param name="expectedGen">期望的会话代次编号。</param>
+    /// <param name="fromHandleCreated">是否由句柄创建补发流程触发。</param>
+    private void CommitAndRaisePendingProgressOnUiThread(int expectedGen, bool fromHandleCreated)
+    {
+      bool hasDirty = false;
+      float dirtyTop = 0F;
+      float dirtyBottom = 0F;
+      double progress = 0.0;
+      bool isCompleted = false;
+      Exception error = null;
+      int imageWidth = 0;
+
+      lock (_queueLock)
+      {
+        if (_disposed || expectedGen != _generation)
+        {
+          return;
+        }
+
+        if (fromHandleCreated && !_pendingHandleCreatedNotification)
+        {
+          return;
+        }
+
+        hasDirty = _hasPendingDirtyRows;
+        dirtyTop = _pendingDirtyTop;
+        dirtyBottom = _pendingDirtyBottom;
+        _hasPendingDirtyRows = false;
+        progress = _pendingProgress;
+        isCompleted = _pendingIsCompleted;
+        error = _pendingError;
+        _pendingHandleCreatedNotification = false;
+
+        if (!fromHandleCreated)
+        {
+          _progressDispatchPending = false;
+        }
+
+        this.ApplyPendingBuildStateLocked(progress, isCompleted, error);
+      }
+
+      if (_disposed || expectedGen != _generation)
+      {
+        return;
+      }
+
+      if (_layout != null)
+      {
+        imageWidth = _layout.ImageWidth;
+      }
+
+      this.RaiseBuildProgressChanged(progress, isCompleted, error);
+      if (isCompleted || error != null)
+      {
+        this.RaiseStateChanged();
+      }
+
+      if (!_disposed && expectedGen == _generation && hasDirty && imageWidth > 0 && dirtyBottom > dirtyTop && !_imageBox.IsDisposed && _imageBox.IsHandleCreated)
+      {
+        _imageBox.InvalidateImageRect(new RectangleF(0F, dirtyTop, imageWidth, dirtyBottom - dirtyTop));
+      }
+    }
+
+    /// <summary>
+    /// 在持有 <see cref="_queueLock" /> 的前提下，将最新构建进度、完成标记与异常同步至公开状态字段。
+    /// </summary>
+    /// <param name="progress">当前构建进度。</param>
+    /// <param name="isCompleted">是否已完成构建。</param>
+    /// <param name="error">构建过程中的异常对象。</param>
+    private void ApplyPendingBuildStateLocked(double progress, bool isCompleted, Exception error)
+    {
+      _buildProgress = progress;
+      if (isCompleted)
+      {
+        _isBuildCompleted = true;
+      }
+
+      if (error != null)
+      {
+        _buildError = error;
       }
     }
 
