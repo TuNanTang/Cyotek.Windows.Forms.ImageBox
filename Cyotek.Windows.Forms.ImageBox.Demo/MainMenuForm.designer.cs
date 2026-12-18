@@ -34,6 +34,7 @@
       this.virtualModeDemoButton = new System.Windows.Forms.Button();
       this.demoGroupBox = new Cyotek.Windows.Forms.GroupBox();
       this.panDemoButton = new System.Windows.Forms.Button();
+      this.rulerDemoButton = new System.Windows.Forms.Button();
       this.minimapDemoButton = new System.Windows.Forms.Button();
       this.resizableSelectionDemoButton = new System.Windows.Forms.Button();
       this.textDemoButton = new System.Windows.Forms.Button();
@@ -86,6 +87,7 @@
       this.demoGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
             | System.Windows.Forms.AnchorStyles.Left) 
             | System.Windows.Forms.AnchorStyles.Right)));
+      this.demoGroupBox.Controls.Add(this.rulerDemoButton);
       this.demoGroupBox.Controls.Add(this.panDemoButton);
       this.demoGroupBox.Controls.Add(this.minimapDemoButton);
       this.demoGroupBox.Controls.Add(this.resizableSelectionDemoButton);
@@ -116,6 +118,18 @@
       this.panDemoButton.Text = "&Pan Demonstration";
       this.panDemoButton.UseVisualStyleBackColor = true;
       this.panDemoButton.Click += new System.EventHandler(this.panDemoButton_Click);
+      // 
+      // rulerDemoButton
+      // 
+      this.rulerDemoButton.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) 
+            | System.Windows.Forms.AnchorStyles.Right)));
+      this.rulerDemoButton.Location = new System.Drawing.Point(5, 367);
+      this.rulerDemoButton.Name = "rulerDemoButton";
+      this.rulerDemoButton.Size = new System.Drawing.Size(406, 23);
+      this.rulerDemoButton.TabIndex = 13;
+      this.rulerDemoButton.Text = "&Ruler Demonstration";
+      this.rulerDemoButton.UseVisualStyleBackColor = true;
+      this.rulerDemoButton.Click += new System.EventHandler(this.rulerDemoButton_Click);
       // 
       // minimapDemoButton
       // 
@@ -246,6 +260,7 @@
     private System.Windows.Forms.Button resizableSelectionDemoButton;
     private System.Windows.Forms.Button minimapDemoButton;
     private System.Windows.Forms.Button panDemoButton;
+    private System.Windows.Forms.Button rulerDemoButton;
   }
 }
 

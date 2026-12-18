@@ -95,6 +95,11 @@ namespace Cyotek.Windows.Forms.Demo
       this.ShowDemo<ResizableSelectionDemoForm>();
     }
 
+    private void rulerDemoButton_Click(object sender, EventArgs e)
+    {
+      this.ShowDemo<RulerDemoForm>();
+    }
+
     private void scaledAdornmentsDemoButton_Click(object sender, EventArgs e)
     {
       this.ShowDemo<ScaledAdornmentsDemoForm>();
