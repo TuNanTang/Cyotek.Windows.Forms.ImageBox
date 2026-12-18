@@ -9,6 +9,8 @@ namespace Cyotek.Windows.Forms.Demo
 {
   internal partial class RulerDemoForm : BaseForm
   {
+    private const string ImageFileFilter = "All Supported Images (*.bmp;*.dib;*.rle;*.gif;*.jpg;*.jpeg;*.png;*.tif;*.tiff)|*.bmp;*.dib;*.rle;*.gif;*.jpg;*.jpeg;*.png;*.tif;*.tiff|Bitmaps (*.bmp;*.dib;*.rle)|*.bmp;*.dib;*.rle|Graphics Interchange Format (*.gif)|*.gif|Joint Photographic Experts (*.jpg;*.jpeg)|*.jpg;*.jpeg|Portable Network Graphics (*.png)|*.png|Tagged Image File Format (*.tif;*.tiff)|*.tif;*.tiff|All Files (*.*)|*.*";
+
     private bool _isUpdatingControls;
 
     private bool _hasPreviewGuide;
@@ -16,6 +18,10 @@ namespace Cyotek.Windows.Forms.Demo
     private Orientation _previewGuideOrientation;
 
     private int _previewGuideClientCoord;
+
+    private Image _sampleImage;
+
+    private DotS.TiledImageController _tiledController;
 
     public RulerDemoForm()
     {
@@ -39,7 +45,12 @@ namespace Cyotek.Windows.Forms.Demo
         this.rulerImageBox.RulerUnit = DotS.RulerUnit.Pixel;
         this.rulerImageBox.AllowOverscroll = true;
         this.rulerImageBox.OverscrollMinimumVisible = 32;
-        this.rulerImageBox.InnerImageBox.Image = Resources.Sample;
+        this.rulerImageBox.InnerImageBox.ZoomLevels = DotS.TiledImageController.CreateExtendedZoomLevels();
+        _tiledController = new DotS.TiledImageController(this.rulerImageBox);
+        _tiledController.BuildProgressChanged += this.TiledController_BuildProgressChanged;
+        _tiledController.StateChanged += this.TiledController_StateChanged;
+        _sampleImage = Resources.Sample;
+        this.rulerImageBox.InnerImageBox.Image = _sampleImage;
         this.rulerImageBox.InnerImageBox.ContextMenuStrip = this.hostImageContextMenu;
       }
       finally
@@ -58,6 +69,7 @@ namespace Cyotek.Windows.Forms.Demo
       this.rulerImageBox.RulerDpiYChanged += this.RulerImageBox_StateChanged;
       this.rulerImageBox.RulerSizeChanged += this.RulerImageBox_StateChanged;
       this.rulerImageBox.BorderStyleChanged += this.RulerImageBox_StateChanged;
+      this.rulerImageBox.InnerImageBox.ImageChanged += this.RulerImageBox_StateChanged;
       this.rulerImageBox.InnerImageBox.ZoomChanged += this.RulerImageBox_StateChanged;
       this.rulerImageBox.InnerImageBox.SizeModeChanged += this.RulerImageBox_StateChanged;
       this.rulerImageBox.InnerImageBox.AutoCenterChanged += this.RulerImageBox_StateChanged;
@@ -112,6 +124,8 @@ namespace Cyotek.Windows.Forms.Demo
         this.showCursorCheckBox.Checked = this.rulerImageBox.ShowRulerCursor;
         this.allowUnitMenuCheckBox.Checked = this.rulerImageBox.AllowRulerUnitMenu;
         this.autoCenterCheckBox.Checked = this.rulerImageBox.InnerImageBox.AutoCenter;
+        bool isTiled = _tiledController != null && _tiledController.IsTiledMode;
+        this.virtualModeCheckBox.Enabled = !isTiled;
         this.virtualModeCheckBox.Checked = this.rulerImageBox.InnerImageBox.VirtualMode;
         this.allowOverscrollCheckBox.Checked = this.rulerImageBox.AllowOverscroll;
         this.unitComboBox.SelectedItem = this.rulerImageBox.RulerUnit;
@@ -211,13 +225,16 @@ namespace Cyotek.Windows.Forms.Demo
         this.rulerImageBox.AllowOverscroll = this.allowOverscrollCheckBox.Checked;
         this.rulerImageBox.InnerImageBox.AutoCenter = this.autoCenterCheckBox.Checked;
 
-        bool virtualMode = this.virtualModeCheckBox.Checked;
-        if (virtualMode && this.rulerImageBox.InnerImageBox.VirtualSize.IsEmpty)
+        if (_tiledController == null || !_tiledController.IsTiledMode)
         {
-          this.rulerImageBox.InnerImageBox.VirtualSize = new Size(1000, 800);
-        }
+          bool virtualMode = this.virtualModeCheckBox.Checked;
+          if (virtualMode && this.rulerImageBox.InnerImageBox.VirtualSize.IsEmpty)
+          {
+            this.rulerImageBox.InnerImageBox.VirtualSize = new Size(1000, 800);
+          }
 
-        this.rulerImageBox.InnerImageBox.VirtualMode = virtualMode;
+          this.rulerImageBox.InnerImageBox.VirtualMode = virtualMode;
+        }
 
         if (this.unitComboBox.SelectedItem is DotS.RulerUnit)
         {
@@ -237,6 +254,14 @@ namespace Cyotek.Windows.Forms.Demo
         if (this.innerBorderComboBox.SelectedItem is BorderStyle)
         {
           this.rulerImageBox.InnerImageBox.BorderStyle = (BorderStyle)this.innerBorderComboBox.SelectedItem;
+        }
+
+        if (sender == this.dpiXNumericUpDown || sender == this.dpiYNumericUpDown)
+        {
+          if (_tiledController != null)
+          {
+            _tiledController.NotifyUserChangedRulerDpi();
+          }
         }
 
         this.rulerImageBox.RulerDpiX = (float)this.dpiXNumericUpDown.Value;
@@ -276,6 +301,18 @@ namespace Cyotek.Windows.Forms.Demo
 
     private void propertyGrid_PropertyValueChanged(object s, PropertyValueChangedEventArgs e)
     {
+      if (e != null && e.ChangedItem != null && e.ChangedItem.PropertyDescriptor != null)
+      {
+        string propertyName = e.ChangedItem.PropertyDescriptor.Name;
+        if (propertyName == "RulerDpiX" || propertyName == "RulerDpiY")
+        {
+          if (_tiledController != null)
+          {
+            _tiledController.NotifyUserChangedRulerDpi();
+          }
+        }
+      }
+
       this.SyncControlsFromImageBox();
       this.UpdateStatusBar(null);
     }
@@ -304,6 +341,11 @@ namespace Cyotek.Windows.Forms.Demo
 
     private void InnerImageBox_VirtualDraw(object sender, PaintEventArgs e)
     {
+      if (_tiledController != null && _tiledController.IsTiledMode)
+      {
+        return;
+      }
+
       Rectangle viewport = this.rulerImageBox.InnerImageBox.GetImageViewPort();
       if (viewport.Width <= 0 || viewport.Height <= 0)
       {
@@ -421,6 +463,150 @@ namespace Cyotek.Windows.Forms.Demo
     private void aboutToolStripMenuItem_Click(object sender, EventArgs e)
     {
       AboutDialog.ShowAboutDialog();
+    }
+
+    private void TiledController_BuildProgressChanged(object sender, DotS.TiledImageProgressEventArgs e)
+    {
+      this.UpdateTiledStatusText();
+    }
+
+    private void TiledController_StateChanged(object sender, EventArgs e)
+    {
+      this.SyncControlsFromImageBox();
+      this.propertyGrid.Refresh();
+      this.UpdateStatusBar(null);
+      this.UpdateTiledStatusText();
+    }
+
+    private void UpdateTiledStatusText()
+    {
+      if (_tiledController == null || !_tiledController.IsTiledMode || _tiledController.Layout == null)
+      {
+        return;
+      }
+
+      Size imageSize = _tiledController.Layout.ImageSize;
+      if (_tiledController.BuildError != null)
+      {
+        this.extensionStatusLabel.Text = string.Format(
+          CultureInfo.InvariantCulture,
+          "Preview only: {0}",
+          _tiledController.BuildError.Message);
+      }
+      else if (_tiledController.IsBuildCompleted)
+      {
+        this.extensionStatusLabel.Text = string.Format(
+          CultureInfo.InvariantCulture,
+          "Tiled ready: L0–L{0} ({1} x {2})",
+          _tiledController.Layout.LevelCount - 1,
+          imageSize.Width,
+          imageSize.Height);
+      }
+      else
+      {
+        int percent = (int)Math.Round(_tiledController.BuildProgress * 100.0);
+        this.extensionStatusLabel.Text = string.Format(
+          CultureInfo.InvariantCulture,
+          "Building tiles {0}% ({1} x {2})",
+          percent,
+          imageSize.Width,
+          imageSize.Height);
+      }
+    }
+
+    private void LoadImageFromFile(string fileName)
+    {
+      bool previousWaitCursor = this.UseWaitCursor;
+      string previousExtensionText = this.extensionStatusLabel.Text;
+      this.UseWaitCursor = true;
+      this.extensionStatusLabel.Text = "Loading image...";
+      this.statusStrip.Refresh();
+
+      try
+      {
+        this.ClearPreviewGuide();
+        DotS.TiledImageLoadResult result = _tiledController.LoadFile(fileName);
+
+        if (result.Mode == DotS.TiledImageLoadMode.Tiled)
+        {
+          this.UpdateTiledStatusText();
+        }
+        else
+        {
+          this.extensionStatusLabel.Text = this.extensionDemoCheckBox.Checked
+            ? "Drag from a ruler (Esc cancels)"
+            : string.Empty;
+        }
+
+        if (_sampleImage != null)
+        {
+          _sampleImage.Dispose();
+          _sampleImage = null;
+        }
+      }
+      catch
+      {
+        this.extensionStatusLabel.Text = previousExtensionText;
+        throw;
+      }
+      finally
+      {
+        this.UseWaitCursor = previousWaitCursor;
+      }
+
+      this.SyncControlsFromImageBox();
+      this.propertyGrid.Refresh();
+      this.UpdateStatusBar(null);
+      this.rulerImageBox.InnerImageBox.Invalidate();
+    }
+
+    private void DisposeLoadedImage()
+    {
+      if (_tiledController != null)
+      {
+        _tiledController.BuildProgressChanged -= this.TiledController_BuildProgressChanged;
+        _tiledController.StateChanged -= this.TiledController_StateChanged;
+        _tiledController.Dispose();
+        _tiledController = null;
+      }
+
+      if (_sampleImage != null)
+      {
+        if (this.rulerImageBox != null
+          && !this.rulerImageBox.IsDisposed
+          && this.rulerImageBox.InnerImageBox != null
+          && !this.rulerImageBox.InnerImageBox.IsDisposed
+          && object.ReferenceEquals(this.rulerImageBox.InnerImageBox.Image, _sampleImage))
+        {
+          this.rulerImageBox.InnerImageBox.Image = null;
+        }
+
+        _sampleImage.Dispose();
+        _sampleImage = null;
+      }
+    }
+
+    private void openToolStripMenuItem_Click(object sender, EventArgs e)
+    {
+      using (OpenFileDialog dialog = new OpenFileDialog())
+      {
+        dialog.Title = "Open Image";
+        dialog.Filter = ImageFileFilter;
+        dialog.DefaultExt = "png";
+        dialog.CheckFileExists = true;
+
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+          try
+          {
+            this.LoadImageFromFile(dialog.FileName);
+          }
+          catch (Exception ex)
+          {
+            MessageBox.Show(ex.Message, this.Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+          }
+        }
+      }
     }
 
     private void closeToolStripMenuItem_Click(object sender, EventArgs e)

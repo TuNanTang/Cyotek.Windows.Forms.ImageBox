@@ -6,9 +6,14 @@ namespace Cyotek.Windows.Forms.Demo
 
     protected override void Dispose(bool disposing)
     {
-      if (disposing && (components != null))
+      if (disposing)
       {
-        components.Dispose();
+        this.DisposeLoadedImage();
+
+        if (components != null)
+        {
+          components.Dispose();
+        }
       }
       base.Dispose(disposing);
     }
@@ -20,6 +25,8 @@ namespace Cyotek.Windows.Forms.Demo
       this.components = new System.ComponentModel.Container();
       this.menuStrip = new System.Windows.Forms.MenuStrip();
       this.fileToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+      this.openToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+      this.fileMenuSeparator = new System.Windows.Forms.ToolStripSeparator();
       this.closeToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
       this.helpToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
       this.aboutToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -97,10 +104,25 @@ namespace Cyotek.Windows.Forms.Demo
       // fileToolStripMenuItem
       //
       this.fileToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
+            this.openToolStripMenuItem,
+            this.fileMenuSeparator,
             this.closeToolStripMenuItem});
       this.fileToolStripMenuItem.Name = "fileToolStripMenuItem";
       this.fileToolStripMenuItem.Size = new System.Drawing.Size(37, 20);
       this.fileToolStripMenuItem.Text = "&File";
+      //
+      // openToolStripMenuItem
+      //
+      this.openToolStripMenuItem.Name = "openToolStripMenuItem";
+      this.openToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.O)));
+      this.openToolStripMenuItem.Size = new System.Drawing.Size(148, 22);
+      this.openToolStripMenuItem.Text = "&Open...";
+      this.openToolStripMenuItem.Click += new System.EventHandler(this.openToolStripMenuItem_Click);
+      //
+      // fileMenuSeparator
+      //
+      this.fileMenuSeparator.Name = "fileMenuSeparator";
+      this.fileMenuSeparator.Size = new System.Drawing.Size(145, 6);
       //
       // closeToolStripMenuItem
       //
@@ -482,6 +504,8 @@ namespace Cyotek.Windows.Forms.Demo
 
     private System.Windows.Forms.MenuStrip menuStrip;
     private System.Windows.Forms.ToolStripMenuItem fileToolStripMenuItem;
+    private System.Windows.Forms.ToolStripMenuItem openToolStripMenuItem;
+    private System.Windows.Forms.ToolStripSeparator fileMenuSeparator;
     private System.Windows.Forms.ToolStripMenuItem closeToolStripMenuItem;
     private System.Windows.Forms.ToolStripMenuItem helpToolStripMenuItem;
     private System.Windows.Forms.ToolStripMenuItem aboutToolStripMenuItem;

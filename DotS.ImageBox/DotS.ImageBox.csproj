@@ -58,6 +58,12 @@
     <Compile Include="RulerRegion.cs" />
     <Compile Include="RulerTickLayout.cs" />
     <Compile Include="RulerUnit.cs" />
+    <Compile Include="Tiling\ITiledImageDecoder.cs" />
+    <Compile Include="Tiling\TiledImageController.cs" />
+    <Compile Include="Tiling\TileLruCache.cs" />
+    <Compile Include="Tiling\TilePyramidLayout.cs" />
+    <Compile Include="Tiling\TilePyramidStore.cs" />
+    <Compile Include="Tiling\WicTiledImageDecoder.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Cyotek.Windows.Forms.ImageBox\Cyotek.Windows.Forms.ImageBox.csproj">

@@ -1230,6 +1230,64 @@ namespace DotS
       }
     }
 
+    /// <summary>
+    /// Invalidates the client region corresponding to the specified logical image rectangle on <see cref="InnerImageBox" />.
+    /// </summary>
+    /// <param name="imageRect">The rectangle in logical image pixel coordinates.</param>
+    public void InvalidateImageRect(RectangleF imageRect)
+    {
+      if (imageRect.Width <= 0F || imageRect.Height <= 0F
+        || _innerImageBox == null || _innerImageBox.IsDisposed)
+      {
+        return;
+      }
+
+      Size clientSize = _innerImageBox.ClientSize;
+      if (clientSize.Width <= 0 || clientSize.Height <= 0)
+      {
+        return;
+      }
+
+      RulerAxisMapping axisX;
+      RulerAxisMapping axisY;
+      this.GetCurrentAxisMappings(out axisX, out axisY);
+      if (!axisX.IsValid || !axisY.IsValid)
+      {
+        return;
+      }
+
+      double cLeft = RulerCalculator.ImageToInnerClient(axisX, imageRect.Left);
+      double cRight = RulerCalculator.ImageToInnerClient(axisX, imageRect.Right);
+      double cTop = RulerCalculator.ImageToInnerClient(axisY, imageRect.Top);
+      double cBottom = RulerCalculator.ImageToInnerClient(axisY, imageRect.Bottom);
+
+      if (!RulerCalculator.IsFinite(cLeft) || !RulerCalculator.IsFinite(cRight)
+        || !RulerCalculator.IsFinite(cTop) || !RulerCalculator.IsFinite(cBottom))
+      {
+        return;
+      }
+
+      double minX = Math.Floor(Math.Min(cLeft, cRight)) - 2.0;
+      double maxX = Math.Ceiling(Math.Max(cLeft, cRight)) + 2.0;
+      double minY = Math.Floor(Math.Min(cTop, cBottom)) - 2.0;
+      double maxY = Math.Ceiling(Math.Max(cTop, cBottom)) + 2.0;
+
+      if (maxX <= 0.0 || minX >= clientSize.Width || maxY <= 0.0 || minY >= clientSize.Height)
+      {
+        return;
+      }
+
+      int left = (int)Math.Max(0.0, minX);
+      int top = (int)Math.Max(0.0, minY);
+      int right = (int)Math.Min(clientSize.Width, maxX);
+      int bottom = (int)Math.Min(clientSize.Height, maxY);
+
+      if (right > left && bottom > top)
+      {
+        _innerImageBox.Invalidate(Rectangle.FromLTRB(left, top, right, bottom));
+      }
+    }
+
     #endregion
 
     #region Protected Factory & Extension Hooks
@@ -1912,7 +1970,7 @@ namespace DotS
       RulerCalculator.ComputeAxisMappings(viewport, autoScrollPosition, viewSize, sizeMode, zoomFactor, _rulerUnit, dpiX, dpiY, out axisX, out axisY);
     }
 
-    private RulerAxisMapping GetCurrentAxisMapping(Orientation orientation)
+    internal void GetCurrentAxisMappings(out RulerAxisMapping axisX, out RulerAxisMapping axisY)
     {
       Rectangle viewport = _innerImageBox.GetImageViewPort();
       Point autoScrollPosition = _innerImageBox.AutoScrollPosition;
@@ -1922,9 +1980,14 @@ namespace DotS
       float dpiX = this.GetEffectiveRulerDpiX();
       float dpiY = this.GetEffectiveRulerDpiY();
 
+      this.ComputeCurrentAxisMappings(viewport, autoScrollPosition, viewSize, sizeMode, zoomFactor, dpiX, dpiY, out axisX, out axisY);
+    }
+
+    private RulerAxisMapping GetCurrentAxisMapping(Orientation orientation)
+    {
       RulerAxisMapping axisX;
       RulerAxisMapping axisY;
-      this.ComputeCurrentAxisMappings(viewport, autoScrollPosition, viewSize, sizeMode, zoomFactor, dpiX, dpiY, out axisX, out axisY);
+      this.GetCurrentAxisMappings(out axisX, out axisY);
 
       return orientation == Orientation.Horizontal ? axisX : axisY;
     }
