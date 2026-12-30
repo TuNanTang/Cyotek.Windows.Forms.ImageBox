@@ -11,3 +11,7 @@ maps/
 push.cmd
 *.suo
 *.ncrunchproject
+
+docs/plans/
+
+TestFiles/

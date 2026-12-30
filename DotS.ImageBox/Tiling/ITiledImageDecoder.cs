@@ -43,7 +43,7 @@ namespace DotS
     /// <param name="imageSize">The full logical pixel dimensions of the source image.</param>
     /// <param name="dpiX">The horizontal DPI of the source image.</param>
     /// <param name="dpiY">The vertical DPI of the source image.</param>
-    /// <param name="usedColorManagement">Whether an embedded color profile transform is active.</param>
+    /// <param name="usedColorManagement">Whether a non-identity ICC color profile transform is active.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="imageSize" /> has a non-positive width or height.
     /// </exception>
@@ -85,7 +85,7 @@ namespace DotS
     }
 
     /// <summary>
-    /// Gets a value indicating whether an embedded color profile transform is active.
+    /// Gets a value indicating whether a non-identity ICC color profile transform is active.
     /// </summary>
     public bool UsedColorManagement
     {
@@ -162,6 +162,10 @@ namespace DotS
     private string _cacheDirectory;
 
     private bool _autoZoomToFitOnTiledLoad = true;
+
+    private bool _preferColorManagedDirectLoad = true;
+
+    private ColorManagementOptions _colorManagement = new ColorManagementOptions();
 
     /// <summary>
     /// Gets or sets the square tile edge length in pixels. Must be an even value between 64 and 2048.
@@ -342,7 +346,25 @@ namespace DotS
     }
 
     /// <summary>
-    /// Creates a shallow snapshot copy of this options instance.
+    /// Gets or sets a value indicating whether small images with an active non-identity color profile transform
+    /// bypass GDI+ and decode through the color-managed WIC pipeline directly.
+    /// </summary>
+    public bool PreferColorManagedDirectLoad
+    {
+      get { return _preferColorManagedDirectLoad; }
+      set { _preferColorManagedDirectLoad = value; }
+    }
+
+    /// <summary>
+    /// Gets the ICC color management options used when opening images with the default WIC decoder.
+    /// </summary>
+    public ColorManagementOptions ColorManagement
+    {
+      get { return _colorManagement; }
+    }
+
+    /// <summary>
+    /// Creates a deep snapshot copy of this options instance.
     /// </summary>
     /// <returns>A new <see cref="TiledImageLoadOptions" /> containing the same values.</returns>
     public TiledImageLoadOptions Clone()
@@ -358,6 +380,8 @@ namespace DotS
       copy._decodeChunkRows = _decodeChunkRows;
       copy._cacheDirectory = _cacheDirectory;
       copy._autoZoomToFitOnTiledLoad = _autoZoomToFitOnTiledLoad;
+      copy._preferColorManagedDirectLoad = _preferColorManagedDirectLoad;
+      copy._colorManagement = _colorManagement.Clone();
       return copy;
     }
   }

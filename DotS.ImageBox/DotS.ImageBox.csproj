@@ -58,12 +58,26 @@
     <Compile Include="RulerRegion.cs" />
     <Compile Include="RulerTickLayout.cs" />
     <Compile Include="RulerUnit.cs" />
+    <Compile Include="Tiling\ColorManagementOptions.cs" />
     <Compile Include="Tiling\ITiledImageDecoder.cs" />
+    <Compile Include="Tiling\Lcms2ColorTransform.cs" />
+    <Compile Include="Tiling\Lcms2Native.cs" />
     <Compile Include="Tiling\TiledImageController.cs" />
     <Compile Include="Tiling\TileLruCache.cs" />
     <Compile Include="Tiling\TilePyramidLayout.cs" />
     <Compile Include="Tiling\TilePyramidStore.cs" />
     <Compile Include="Tiling\WicTiledImageDecoder.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="x86\dots_lcms2.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="x64\dots_lcms2.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="LICENSE.lcms2.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Cyotek.Windows.Forms.ImageBox\Cyotek.Windows.Forms.ImageBox.csproj">

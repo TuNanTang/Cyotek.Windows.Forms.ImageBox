@@ -283,7 +283,12 @@ namespace DotS
     /// <returns>A <see cref="TiledImageLoadResult" /> describing how the image was loaded.</returns>
     public TiledImageLoadResult LoadFile(string fileName)
     {
-      return this.LoadFile(fileName, WicTiledImageDecoderFactory.Instance);
+      this.ThrowIfDisposed();
+      TiledImageLoadOptions options = _options.Clone();
+      ITiledImageDecoderFactory factory = options.ColorManagement.IsDefault()
+        ? (ITiledImageDecoderFactory)WicTiledImageDecoderFactory.Instance
+        : new WicTiledImageDecoderFactory(options.ColorManagement);
+      return this.LoadFileCore(fileName, factory, options);
     }
 
     /// <summary>
@@ -299,7 +304,11 @@ namespace DotS
     public TiledImageLoadResult LoadFile(string fileName, ITiledImageDecoderFactory decoderFactory)
     {
       this.ThrowIfDisposed();
+      return this.LoadFileCore(fileName, decoderFactory, _options.Clone());
+    }
 
+    private TiledImageLoadResult LoadFileCore(string fileName, ITiledImageDecoderFactory decoderFactory, TiledImageLoadOptions options)
+    {
       if (string.IsNullOrEmpty(fileName))
       {
         throw new ArgumentException("fileName cannot be null or empty.", "fileName");
@@ -316,7 +325,6 @@ namespace DotS
         throw new FileNotFoundException("The specified image file was not found.", fileName);
       }
 
-      TiledImageLoadOptions options = _options.Clone();
       ITiledImageDecoder probeDecoder = null;
       bool openedWithDecoder = decoderFactory.TryOpen(fileName, out probeDecoder) && probeDecoder != null;
 
@@ -339,68 +347,76 @@ namespace DotS
             return this.LoadTiledCore(tiledDecoder, decoderFactory, fileName, options, true);
           }
 
-          // Branch B: below all thresholds; try direct GDI+ first to preserve animated GIFs and zero overhead.
-          Stream newStream = null;
-          Image newImage = null;
-          Exception gdiException = null;
+          // Branch B: below all thresholds; prefer color-managed WIC decode when an active non-identity ICC transform applies (except GIF).
+          bool preferColorManagedDirect = options.PreferColorManagedDirectLoad
+            && meta.UsedColorManagement
+            && !IsGif(probeDecoder, fileName);
 
-          try
+          if (!preferColorManagedDirect)
           {
-            newStream = new MemoryStream(File.ReadAllBytes(fileName));
-            newImage = Image.FromStream(newStream, false, false);
-          }
-          catch (ArgumentException ex)
-          {
-            gdiException = ex;
-          }
-          catch (OutOfMemoryException ex)
-          {
-            gdiException = ex;
-          }
-          catch (ExternalException ex)
-          {
-            gdiException = ex;
-          }
+            Stream newStream = null;
+            Image newImage = null;
+            Exception gdiException = null;
 
-          if (gdiException == null && newImage != null)
-          {
-            probeDecoder.Dispose();
-            probeDecoder = null;
             try
             {
-              this.CommitDirectSession(newImage, newStream, meta, options);
+              newStream = new MemoryStream(File.ReadAllBytes(fileName));
+              newImage = Image.FromStream(newStream, false, false);
             }
-            catch
+            catch (ArgumentException ex)
+            {
+              gdiException = ex;
+            }
+            catch (OutOfMemoryException ex)
+            {
+              gdiException = ex;
+            }
+            catch (ExternalException ex)
+            {
+              gdiException = ex;
+            }
+
+            if (gdiException == null && newImage != null)
+            {
+              probeDecoder.Dispose();
+              probeDecoder = null;
+              TiledImageMetadata directMeta = new TiledImageMetadata(newImage.Size, meta.DpiX, meta.DpiY, false);
+              try
+              {
+                this.CommitDirectSession(newImage, newStream, directMeta, options);
+              }
+              catch
+              {
+                newImage.Dispose();
+                newStream.Dispose();
+                throw;
+              }
+
+              return new TiledImageLoadResult(
+                TiledImageLoadMode.Direct,
+                newImage.Size,
+                directMeta.DpiX,
+                directMeta.DpiY,
+                Size.Empty,
+                0,
+                false,
+                false,
+                false,
+                fileName);
+            }
+
+            if (newImage != null)
             {
               newImage.Dispose();
-              newStream.Dispose();
-              throw;
             }
 
-            return new TiledImageLoadResult(
-              TiledImageLoadMode.Direct,
-              newImage.Size,
-              meta.DpiX,
-              meta.DpiY,
-              Size.Empty,
-              0,
-              false,
-              false,
-              false,
-              fileName);
+            if (newStream != null)
+            {
+              newStream.Dispose();
+            }
           }
 
-          if (newImage != null)
-          {
-            newImage.Dispose();
-          }
-
-          if (newStream != null)
-          {
-            newStream.Dispose();
-          }
-
-          // GDI+ rejected this format: decode full-size via the open decoder (no downsampling, no pyramid).
+          // Color-managed direct route or GDI+ rejected this format: decode full-size via the open decoder (no downsampling, no pyramid).
           Bitmap fullBitmap = WicTiledImageDecoder.RenderPreview(probeDecoder, maxDim);
           probeDecoder.Dispose();
           probeDecoder = null;
@@ -490,6 +506,43 @@ namespace DotS
         false,
         false,
         fileName);
+    }
+
+    private static bool IsGif(ITiledImageDecoder probeDecoder, string fileName)
+    {
+      WicTiledImageDecoder wicDecoder = probeDecoder as WicTiledImageDecoder;
+      if (wicDecoder != null)
+      {
+        return wicDecoder.IsGifContainer;
+      }
+
+      try
+      {
+        using (FileStream fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+          byte[] header = new byte[6];
+          int read = fs.Read(header, 0, 6);
+          if (read < 6)
+          {
+            return false;
+          }
+
+          return header[0] == (byte)'G'
+            && header[1] == (byte)'I'
+            && header[2] == (byte)'F'
+            && header[3] == (byte)'8'
+            && (header[4] == (byte)'7' || header[4] == (byte)'9')
+            && header[5] == (byte)'a';
+        }
+      }
+      catch (IOException)
+      {
+        return false;
+      }
+      catch (UnauthorizedAccessException)
+      {
+        return false;
+      }
     }
 
     /// <summary>

@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("DotS ImageBox Control")]
 [assembly: AssemblyDescription("Horizontal and vertical ruler wrapper for Cyotek.Windows.Forms.ImageBox.")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("DotS")]
+[assembly: AssemblyCompany("DotSourceIT")]
 [assembly: AssemblyProduct("DotS.ImageBox")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 DotS")]
 [assembly: AssemblyTrademark("")]

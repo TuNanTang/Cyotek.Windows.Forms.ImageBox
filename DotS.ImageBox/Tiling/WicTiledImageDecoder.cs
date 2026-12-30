@@ -13,11 +13,23 @@ namespace DotS
   {
     private static readonly WicTiledImageDecoderFactory SharedInstance = new WicTiledImageDecoderFactory();
 
+    private readonly ColorManagementOptions _colorManagementOptions;
+
     /// <summary>
-    /// Initializes a new instance of the <see cref="WicTiledImageDecoderFactory" /> class.
+    /// Initializes a new instance of the <see cref="WicTiledImageDecoderFactory" /> class using default color management options.
     /// </summary>
     public WicTiledImageDecoderFactory()
+      : this(null)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="WicTiledImageDecoderFactory" /> class with the specified color management options.
+    /// </summary>
+    /// <param name="options">The color management options to snapshot, or <see langword="null" /> for defaults.</param>
+    public WicTiledImageDecoderFactory(ColorManagementOptions options)
+    {
+      _colorManagementOptions = options != null ? options.Clone() : new ColorManagementOptions();
     }
 
     /// <summary>
@@ -32,7 +44,7 @@ namespace DotS
     public bool TryOpen(string fileName, out ITiledImageDecoder decoder)
     {
       WicTiledImageDecoder wicDecoder;
-      if (WicTiledImageDecoder.TryOpen(fileName, out wicDecoder))
+      if (WicTiledImageDecoder.TryOpen(fileName, _colorManagementOptions, out wicDecoder))
       {
         decoder = wicDecoder;
         return true;
@@ -60,9 +72,15 @@ namespace DotS
 
     private const int DefaultPreviewChunkRows = 64;
 
+    private const int DefaultLcmsChunkRows = 64;
+
+    private const long MaxScratchBytes = 16L * 1024L * 1024L;
+
     private static readonly Guid ClsidWicImagingFactory = new Guid("cacaf262-9370-4615-a13b-9f5539da4c0a");
 
     private static readonly Guid PixelFormat32bppPbgra = new Guid("6fddc324-4e03-4bfe-b185-3d77768dc910");
+
+    private static readonly Guid GuidContainerFormatGif = new Guid("1f8a5601-7d4d-4cbd-9c82-1bc8d4eeb9a5");
 
     private IWICImagingFactory _factory;
 
@@ -79,6 +97,18 @@ namespace DotS
     private IWICFormatConverter _converter;
 
     private IWICBitmapSource _source;
+
+    private Lcms2ColorTransform _lcmsTransform;
+
+    private byte[] _rawBuffer;
+
+    private byte[] _bgraBuffer;
+
+    private int _scratchRowCapacity;
+
+    private bool _usedLcms2;
+
+    private bool _isGifContainer;
 
     private FileStream _fileStream;
 
@@ -98,13 +128,35 @@ namespace DotS
       get { return _metadata; }
     }
 
+    internal bool UsedLcms2
+    {
+      get { return _usedLcms2; }
+    }
+
+    internal bool IsGifContainer
+    {
+      get { return _isGifContainer; }
+    }
+
     /// <summary>
-    /// Attempts to open the specified image file using WIC.
+    /// Attempts to open the specified image file using WIC with default color management options.
     /// </summary>
     /// <param name="fileName">The path of the image file to open.</param>
     /// <param name="decoder">Receives the opened decoder on success, or <see langword="null" /> on failure.</param>
     /// <returns><see langword="true" /> if the image was opened successfully; otherwise, <see langword="false" />.</returns>
     public static bool TryOpen(string fileName, out WicTiledImageDecoder decoder)
+    {
+      return TryOpen(fileName, null, out decoder);
+    }
+
+    /// <summary>
+    /// Attempts to open the specified image file using WIC with the specified color management options.
+    /// </summary>
+    /// <param name="fileName">The path of the image file to open.</param>
+    /// <param name="options">The color management options to apply, or <see langword="null" /> for defaults.</param>
+    /// <param name="decoder">Receives the opened decoder on success, or <see langword="null" /> on failure.</param>
+    /// <returns><see langword="true" /> if the image was opened successfully; otherwise, <see langword="false" />.</returns>
+    public static bool TryOpen(string fileName, ColorManagementOptions options, out WicTiledImageDecoder decoder)
     {
       decoder = null;
       if (string.IsNullOrEmpty(fileName))
@@ -115,7 +167,7 @@ namespace DotS
       WicTiledImageDecoder instance = new WicTiledImageDecoder();
       try
       {
-        if (!instance.OpenCore(fileName))
+        if (!instance.OpenCore(fileName, options))
         {
           instance.Dispose();
           return false;
@@ -347,6 +399,12 @@ namespace DotS
         throw new ArgumentException("buffer is too small for the requested rows.", "buffer");
       }
 
+      if (_lcmsTransform != null)
+      {
+        this.CopyRowsLcms2(startY, rowCount, buffer, bufferStride);
+        return;
+      }
+
       WICRect rect = new WICRect();
       rect.X = 0;
       rect.Y = startY;
@@ -366,6 +424,16 @@ namespace DotS
 
       _disposed = true;
       _source = null;
+
+      if (_lcmsTransform != null)
+      {
+        _lcmsTransform.Dispose();
+        _lcmsTransform = null;
+      }
+
+      _rawBuffer = null;
+      _bgraBuffer = null;
+      _scratchRowCapacity = 0;
 
       ReleaseCom(ref _converter);
       ReleaseCom(ref _colorTransform);
@@ -404,7 +472,7 @@ namespace DotS
       }
     }
 
-    private bool OpenCore(string fileName)
+    private bool OpenCore(string fileName, ColorManagementOptions options)
     {
       Type factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
       if (factoryType == null)
@@ -427,6 +495,10 @@ namespace DotS
       {
         return false;
       }
+
+      Guid containerFormat;
+      _decoder.GetContainerFormat(out containerFormat);
+      _isGifContainer = containerFormat == GuidContainerFormatGif;
 
       uint frameCount;
       _decoder.GetFrameCount(out frameCount);
@@ -463,22 +535,75 @@ namespace DotS
       float dpiX = NormalizeDpi(rawDpiX);
       float dpiY = NormalizeDpi(rawDpiY);
 
+      ColorManagementOptions effectiveOptions = options ?? new ColorManagementOptions();
       bool usedColorManagement = false;
-      _colorTransform = TryCreateColorTransform(_factory, _frame, out _sourceContexts, out _destContext);
-      if (_colorTransform != null)
+      bool skippedIdentity = false;
+
+      if (effectiveOptions.Enabled)
       {
-        if (TryProbeFirstRow(_colorTransform, width, (int)strideLong))
+        Guid sourceFormat;
+        _frame.GetPixelFormat(out sourceFormat);
+
+        Lcms2PixelFormatInfo fmtInfo;
+        // Verified on Windows WIC: APP14 CMYK/YCCK JPEG already decodes to normal ink polarity (0 = 0% ink), so invertCmyk = false.
+        if (Lcms2ColorTransform.TryMapPixelFormat(sourceFormat, false, out fmtInfo)
+          && (long)width * fmtInfo.BytesPerPixel <= (long)int.MaxValue)
         {
-          _source = _colorTransform;
-          usedColorManagement = true;
+          byte[] iccBytes = TryReadEmbeddedIccProfile(_factory, _frame);
+          if (iccBytes == null && Lcms2ColorTransform.IsCmykPixelFormat(sourceFormat))
+          {
+            iccBytes = effectiveOptions.GetDefaultCmykProfileBytesInternal();
+          }
+
+          if (iccBytes != null && iccBytes.Length > 0)
+          {
+            Lcms2ColorTransform candidateTransform;
+            Lcms2CreateStatus status = Lcms2ColorTransform.TryCreate(sourceFormat, false, iccBytes, effectiveOptions, out candidateTransform);
+            if (status == Lcms2CreateStatus.Created && candidateTransform != null)
+            {
+              _lcmsTransform = candidateTransform;
+              if (this.TryProbeFirstRowLcms2(width))
+              {
+                _source = _frame;
+                usedColorManagement = true;
+                _usedLcms2 = true;
+              }
+              else
+              {
+                _lcmsTransform.Dispose();
+                _lcmsTransform = null;
+                _source = null;
+                _rawBuffer = null;
+                _bgraBuffer = null;
+                _scratchRowCapacity = 0;
+              }
+            }
+            else if (status == Lcms2CreateStatus.SkippedIdentity)
+            {
+              skippedIdentity = true;
+            }
+          }
         }
-        else
+
+        if (_source == null && _lcmsTransform == null && !skippedIdentity)
         {
-          ReleaseCom(ref _colorTransform);
+          _colorTransform = TryCreateColorTransform(_factory, _frame, out _sourceContexts, out _destContext);
+          if (_colorTransform != null)
+          {
+            if (TryProbeFirstRow(_colorTransform, width, (int)strideLong))
+            {
+              _source = _colorTransform;
+              usedColorManagement = true;
+            }
+            else
+            {
+              ReleaseCom(ref _colorTransform);
+            }
+          }
         }
       }
 
-      if (_source == null)
+      if (_source == null && _lcmsTransform == null)
       {
         _converter = TryCreateFormatConverter(_factory, _frame);
         _source = _converter;
@@ -491,6 +616,287 @@ namespace DotS
 
       _metadata = new TiledImageMetadata(new Size(width, height), dpiX, dpiY, usedColorManagement);
       return true;
+    }
+
+    private bool TryProbeFirstRowLcms2(int width)
+    {
+      try
+      {
+        Lcms2PixelFormatInfo fmt = _lcmsTransform.Format;
+        int rowRawBytes = width * fmt.BytesPerPixel;
+        byte[] probeRaw = new byte[rowRawBytes];
+        byte[] probeBgra = new byte[width * 4];
+        WICRect rect = new WICRect();
+        rect.X = 0;
+        rect.Y = 0;
+        rect.Width = width;
+        rect.Height = 1;
+        _frame.CopyPixels(ref rect, (uint)rowRawBytes, (uint)rowRawBytes, probeRaw);
+        _lcmsTransform.Transform(probeRaw, probeBgra, width);
+        return true;
+      }
+      catch (COMException)
+      {
+        return false;
+      }
+      catch (ExternalException)
+      {
+        return false;
+      }
+      catch (ArgumentException)
+      {
+        return false;
+      }
+    }
+
+    private void CopyRowsLcms2(int startY, int rowCount, byte[] buffer, int bufferStride)
+    {
+      int width = _metadata.ImageSize.Width;
+      int height = _metadata.ImageSize.Height;
+      Lcms2PixelFormatInfo fmt = _lcmsTransform.Format;
+      int bpp = fmt.BytesPerPixel;
+      long rowRawBytes = (long)width * bpp;
+      long rowBgraBytes = (long)width * 4L;
+      long rowCombinedBytes = rowRawBytes + rowBgraBytes;
+
+      int maxRowsByMem = (int)Math.Max(1L, MaxScratchBytes / rowCombinedBytes);
+      int maxRowsByInt = (int)Math.Min((long)int.MaxValue / rowRawBytes, (long)int.MaxValue / rowBgraBytes);
+      int sliceCap = Math.Min(Math.Min(DefaultLcmsChunkRows, Math.Min(maxRowsByMem, Math.Max(1, maxRowsByInt))), height);
+
+      int neededRows = Math.Min(sliceCap, rowCount);
+      if (_rawBuffer == null || _scratchRowCapacity < neededRows)
+      {
+        _rawBuffer = new byte[(int)(rowRawBytes * neededRows)];
+        _bgraBuffer = new byte[(int)(rowBgraBytes * neededRows)];
+        _scratchRowCapacity = neededRows;
+      }
+
+      int processed = 0;
+      while (processed < rowCount)
+      {
+        int count = Math.Min(sliceCap, rowCount - processed);
+        int pixelCount = width * count;
+        WICRect rect = new WICRect();
+        rect.X = 0;
+        rect.Y = startY + processed;
+        rect.Width = width;
+        rect.Height = count;
+
+        _frame.CopyPixels(ref rect, (uint)rowRawBytes, (uint)(rowRawBytes * count), _rawBuffer);
+
+        if (fmt.AlphaMode != Lcms2AlphaMode.None && IsAllTransparent(_rawBuffer, pixelCount, bpp, fmt.AlphaMode, fmt.AlphaOffset))
+        {
+          for (int row = 0; row < count; row++)
+          {
+            Array.Clear(buffer, (processed + row) * bufferStride, width * 4);
+          }
+
+          processed += count;
+          continue;
+        }
+
+        _lcmsTransform.Transform(_rawBuffer, _bgraBuffer, pixelCount);
+
+        if (fmt.AlphaMode == Lcms2AlphaMode.None)
+        {
+          int rowBytes = width * 4;
+          for (int row = 0; row < count; row++)
+          {
+            int dstRowOff = (processed + row) * bufferStride;
+            Buffer.BlockCopy(_bgraBuffer, row * rowBytes, buffer, dstRowOff, rowBytes);
+            int dstEnd = dstRowOff + rowBytes;
+            for (int i = dstRowOff + 3; i < dstEnd; i += 4)
+            {
+              buffer[i] = 255;
+            }
+          }
+        }
+        else if (fmt.AlphaMode == Lcms2AlphaMode.Straight8)
+        {
+          int alphaOffset = fmt.AlphaOffset;
+          for (int row = 0; row < count; row++)
+          {
+            int srcOff = row * width * bpp;
+            int bgraOff = row * width * 4;
+            int dstOff = (processed + row) * bufferStride;
+            for (int x = 0; x < width; x++)
+            {
+              byte a = _rawBuffer[srcOff + alphaOffset];
+              if (a == 0)
+              {
+                buffer[dstOff] = 0;
+                buffer[dstOff + 1] = 0;
+                buffer[dstOff + 2] = 0;
+                buffer[dstOff + 3] = 0;
+              }
+              else if (a == 255)
+              {
+                buffer[dstOff] = _bgraBuffer[bgraOff];
+                buffer[dstOff + 1] = _bgraBuffer[bgraOff + 1];
+                buffer[dstOff + 2] = _bgraBuffer[bgraOff + 2];
+                buffer[dstOff + 3] = 255;
+              }
+              else
+              {
+                buffer[dstOff] = (byte)((_bgraBuffer[bgraOff] * a + 127) / 255);
+                buffer[dstOff + 1] = (byte)((_bgraBuffer[bgraOff + 1] * a + 127) / 255);
+                buffer[dstOff + 2] = (byte)((_bgraBuffer[bgraOff + 2] * a + 127) / 255);
+                buffer[dstOff + 3] = a;
+              }
+
+              srcOff += bpp;
+              bgraOff += 4;
+              dstOff += 4;
+            }
+          }
+        }
+        else
+        {
+          int alphaOffset = fmt.AlphaOffset;
+          for (int row = 0; row < count; row++)
+          {
+            int srcOff = row * width * bpp;
+            int bgraOff = row * width * 4;
+            int dstOff = (processed + row) * bufferStride;
+            for (int x = 0; x < width; x++)
+            {
+              int a16 = _rawBuffer[srcOff + alphaOffset] | (_rawBuffer[srcOff + alphaOffset + 1] << 8);
+              byte a = (byte)((a16 * 255 + 32767) / 65535);
+              if (a == 0)
+              {
+                buffer[dstOff] = 0;
+                buffer[dstOff + 1] = 0;
+                buffer[dstOff + 2] = 0;
+                buffer[dstOff + 3] = 0;
+              }
+              else if (a == 255)
+              {
+                buffer[dstOff] = _bgraBuffer[bgraOff];
+                buffer[dstOff + 1] = _bgraBuffer[bgraOff + 1];
+                buffer[dstOff + 2] = _bgraBuffer[bgraOff + 2];
+                buffer[dstOff + 3] = 255;
+              }
+              else
+              {
+                buffer[dstOff] = (byte)((_bgraBuffer[bgraOff] * a + 127) / 255);
+                buffer[dstOff + 1] = (byte)((_bgraBuffer[bgraOff + 1] * a + 127) / 255);
+                buffer[dstOff + 2] = (byte)((_bgraBuffer[bgraOff + 2] * a + 127) / 255);
+                buffer[dstOff + 3] = a;
+              }
+
+              srcOff += bpp;
+              bgraOff += 4;
+              dstOff += 4;
+            }
+          }
+        }
+
+        processed += count;
+      }
+    }
+
+    private static bool IsAllTransparent(byte[] rawBuffer, int pixelCount, int bpp, Lcms2AlphaMode alphaMode, int alphaOffset)
+    {
+      int off = alphaOffset;
+      if (alphaMode == Lcms2AlphaMode.Straight8)
+      {
+        for (int i = 0; i < pixelCount; i++)
+        {
+          if (rawBuffer[off] != 0)
+          {
+            return false;
+          }
+
+          off += bpp;
+        }
+      }
+      else
+      {
+        for (int i = 0; i < pixelCount; i++)
+        {
+          if ((rawBuffer[off] | rawBuffer[off + 1]) != 0)
+          {
+            return false;
+          }
+
+          off += bpp;
+        }
+      }
+
+      return true;
+    }
+
+    private static byte[] TryReadEmbeddedIccProfile(IWICImagingFactory factory, IWICBitmapFrameDecode frame)
+    {
+      uint contextCount;
+      if (frame.GetColorContexts(0U, null, out contextCount) < 0 || contextCount == 0U || contextCount > 16U)
+      {
+        return null;
+      }
+
+      IWICColorContext[] contexts = new IWICColorContext[contextCount];
+      try
+      {
+        for (int i = 0; i < contexts.Length; i++)
+        {
+          factory.CreateColorContext(out contexts[i]);
+        }
+
+        uint actualCount;
+        if (frame.GetColorContexts(contextCount, contexts, out actualCount) < 0 || actualCount == 0U)
+        {
+          return null;
+        }
+
+        int limit = (int)Math.Min(actualCount, (uint)contexts.Length);
+        for (int i = 0; i < limit; i++)
+        {
+          IWICColorContext ctx = contexts[i];
+          if (ctx == null)
+          {
+            continue;
+          }
+
+          uint type;
+          if (ctx.GetType(out type) < 0 || type != WicColorContextProfile)
+          {
+            continue;
+          }
+
+          uint profileSize;
+          if (ctx.GetProfileBytes(0U, null, out profileSize) < 0
+            || profileSize == 0U
+            || profileSize > (uint)ColorManagementOptions.MaxIccProfileBytes)
+          {
+            continue;
+          }
+
+          byte[] profileBytes = new byte[profileSize];
+          uint bytesRead;
+          if (ctx.GetProfileBytes(profileSize, profileBytes, out bytesRead) >= 0
+            && bytesRead > 0U
+            && bytesRead <= profileSize)
+          {
+            if (bytesRead < profileSize)
+            {
+              byte[] trimmed = new byte[bytesRead];
+              Buffer.BlockCopy(profileBytes, 0, trimmed, 0, (int)bytesRead);
+              return trimmed;
+            }
+
+            return profileBytes;
+          }
+        }
+
+        return null;
+      }
+      finally
+      {
+        for (int i = 0; i < contexts.Length; i++)
+        {
+          ReleaseCom(ref contexts[i]);
+        }
+      }
     }
 
     /// <summary>
@@ -740,7 +1146,7 @@ namespace DotS
       int InitializeFromFilename([MarshalAs(UnmanagedType.LPWStr)] string fileName);
 
       [PreserveSig]
-      int InitializeFromMemory(byte[] buffer, uint bufferSize);
+      int InitializeFromMemory([In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] byte[] buffer, uint bufferSize);
 
       [PreserveSig]
       int InitializeFromExifColorSpace(uint value);
@@ -749,7 +1155,7 @@ namespace DotS
       int GetType(out uint type);
 
       [PreserveSig]
-      int GetProfileBytes(uint bufferSize, [Out] byte[] buffer, out uint actualSize);
+      int GetProfileBytes(uint bufferSize, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] byte[] buffer, out uint actualSize);
 
       [PreserveSig]
       int GetExifColorSpace(out uint value);
